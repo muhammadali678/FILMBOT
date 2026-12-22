@@ -1,6 +1,7 @@
 import asyncio
 import os
 import sqlite3
+import threading
 
 from aiogram import Bot, Dispatcher, F
 from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError, TelegramRetryAfter
@@ -24,7 +25,8 @@ DEFAULT_TRAILER = os.getenv("TRAILER", "https://t.me/treylerlar")
 DEFAULT_STORAGE_ID = os.getenv("STORAGE_CHANNEL_ID", "").strip()  # Ixtiyoriy: -100...
 
 # ==================== MA'LUMOTLAR BAZASI ====================
-db = sqlite3.connect("kino.db")
+db = sqlite3.connect("kino.db", check_same_thread=False)
+db_lock = threading.Lock()
 db.row_factory = sqlite3.Row
 db.execute("PRAGMA journal_mode=WAL;")
 db.executescript("""
@@ -83,7 +85,7 @@ dp = Dispatcher()
 
 
 def sql(q, *p):
-    with db:
+    with db_lock, db:
         return db.execute(q, p)
 
 
