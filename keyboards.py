@@ -56,8 +56,10 @@ def janr_reply() -> ReplyKeyboardMarkup:
 
 
 def kino_card_kb(kod: str, nom: str, bot_username: str, saved: bool,
-                 user_ball: int = 0, has_genre: bool = False) -> InlineKeyboardMarkup:
-    havola = f"https://t.me/{bot_username}?start={kod}"
+                 user_ball: int = 0, has_genre: bool = False,
+                 sharer_id: int | None = None) -> InlineKeyboardMarkup:
+    start_arg = f"{kod}_r{sharer_id}" if sharer_id else kod
+    havola = f"https://t.me/{bot_username}?start={start_arg}"
     ulash = f"https://t.me/share/url?url={quote(havola)}&text={quote('🎬 ' + nom)}"
     rating_row = [
         btn(f"{i}⭐{'•' if i == user_ball else ''}", f"baho:{i}:{kod}")

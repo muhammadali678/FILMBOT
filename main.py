@@ -93,8 +93,24 @@ def trailer_url() -> str:
 
 def start_kodi(event) -> str:
     if isinstance(event, Message) and event.text and event.text.startswith("/start "):
-        return event.text.split(maxsplit=1)[1].strip()[:20]
+        return event.text.split(maxsplit=1)[1].strip()[:40]
     return ""
+
+
+def parse_start_arg(arg: str) -> tuple[str | None, int | None]:
+    """'/start' argumentidan (kino_kodi, ref_by) ajratadi.
+    Qo'llab-quvvatlaydi: 'ref_123', '101_r123', '101'."""
+    arg = (arg or "").strip()
+    if not arg:
+        return None, None
+    if arg.startswith("ref_"):
+        rid = arg[4:]
+        return None, (int(rid) if rid.isdigit() else None)
+    if "_r" in arg:
+        kod_part, rid_part = arg.rsplit("_r", 1)
+        if rid_part.isdigit():
+            return (kod_part or None), int(rid_part)
+    return arg, None
 
 
 async def safe_edit_text(msg: Message, text: str, reply_markup=None):
@@ -186,13 +202,41 @@ class S(StatesGroup):
 
 # ---------- MAJBURIY OBUNA ----------
 async def _check_one_channel(bot: Bot, k, uid: int):
+    cid = k["chat_id"] if "chat_id" in k.keys() and k["chat_id"] else None
+    # 1) Agar zayavka yuborgan bo'lsa (bot tasdiqlamaydi) darhol ruxsat beramiz
+    if db.has_zayavka(uid, k["nom"], cid):
+        return None
+    # 2) Zayavkasi bo'lmasa ham kanal a'zoligini tekshiramiz (eski/yangi username uchun chat_id ustuvor)
+    target = cid if cid is not None else kanal_id(k["nom"])
     try:
-        a = await bot.get_chat_member(kanal_id(k["nom"]), uid)
+        a = await bot.get_chat_member(target, uid)
         azo = a.is_member if a.status == "restricted" else a.status not in ("left", "kicked")
         return None if azo else k
     except Exception as e:
-        print("[OGOHLANTIRISH]", k["nom"], "tekshirilmadi (bot adminmi?):", e)
+        print("[OGOHLANTIRISH]", k["nom"], "tekshirilmadi (kanal almashgan yoki bot admin emas):", e)
         return None
+
+
+@dp.chat_join_request()
+async def on_join_request(r):
+    """Foydalanuvchi zayavka kanalga so'rov yuborganda saqlab qo'yamiz (avtomatik tasdiqlanmaydi)."""
+    uid = r.from_user.id
+    cid = r.chat.id
+    chat_key = str(cid)
+    uname_key = f"@{r.chat.username}" if r.chat.username else None
+
+    rows = db.query_all(
+        "SELECT nom, chat_id FROM kanal WHERE COALESCE(tur, 'kanal')='kanal' AND (chat_id=? OR nom=? OR nom=?)",
+        cid, chat_key, uname_key or "",
+    )
+    if not rows:
+        return
+    for row in rows:
+        # Agar kanal username almashgan bo'lsa yoki chat_id bo'sh bo'lsa, yangilab qo'yamiz
+        if row["chat_id"] != cid:
+            db.execute("UPDATE kanal SET chat_id=? WHERE nom=?", cid, row["nom"])
+        db.add_zayavka(uid, row["nom"], cid)
+    clear_sub_cache(uid)
 
 
 async def qolgan_kanallar(bot: Bot, uid: int):
@@ -216,7 +260,8 @@ async def tekshir(handler, event, data):
         return await handler(event, data)
     uid = event.from_user.id
     kod0 = start_kodi(event)
-    ref_by = int(kod0[4:]) if kod0.startswith("ref_") and kod0[4:].isdigit() and int(kod0[4:]) != uid else None
+    _, parsed_ref = parse_start_arg(kod0)
+    ref_by = parsed_ref if parsed_ref and parsed_ref != uid else None
     db.upsert_user(uid, event.from_user.first_name, event.from_user.username, ref_by=ref_by)
 
     admin_flag = db.is_admin_id(uid, OWNER)
@@ -269,8 +314,8 @@ async def check(c: CallbackQuery, bot: Bot):
         _SUB_CACHE[uid] = time.monotonic() + _SUB_CACHE_TTL
         await c.answer("Rahmat! Obuna tasdiqlandi.")
         await c.message.answer(XUSH, reply_markup=MENU)
-        kod = c.data.partition(":")[2]
-        if kod and not kod.startswith("ref_"):
+        kod, _ = parse_start_arg(c.data.partition(":")[2])
+        if kod:
             await yubor(c.message, kod, uid=uid)
 
 
@@ -298,8 +343,9 @@ async def start(m: Message, state: FSMContext, command: CommandObject | None = N
     salom = f"Salom, {m.from_user.first_name}! 👋\n"
     await m.answer(salom + XUSH, reply_markup=MENU)
     arg = command.args.strip() if command and command.args else ""
-    if arg and not arg.startswith("ref_"):
-        await yubor(m, arg, uid=m.from_user.id)
+    kod, _ = parse_start_arg(arg)
+    if kod:
+        await yubor(m, kod, uid=m.from_user.id)
 
 
 @dp.message(Command("help"))
@@ -373,6 +419,7 @@ async def yubor(m: Message, kod: str, uid: int | None = None):
         saved=saved,
         user_ball=user_ball,
         has_genre=bool(k["janr"]),
+        sharer_id=viewer_id,
     )
 
     if k["src_chat"] and k["src_msg"]:
@@ -669,6 +716,7 @@ async def baholash(c: CallbackQuery):
         saved=db.is_saved(c.from_user.id, kod),
         user_ball=ball,
         has_genre=bool(k["janr"]),
+        sharer_id=c.from_user.id,
     )
     with suppress(Exception):
         await safe_edit_caption(c.message, caption, reply_markup=markup)
@@ -699,6 +747,7 @@ async def saqlash(c: CallbackQuery):
         saved=saved,
         user_ball=int(b_row["ball"]) if b_row else 0,
         has_genre=bool(k["janr"]),
+        sharer_id=uid,
     )
     with suppress(Exception):
         await c.message.edit_reply_markup(reply_markup=markup)
@@ -1128,8 +1177,15 @@ async def kanal_saqla(m: Message, state: FSMContext, bot: Bot):
                     "Taklif havolasini yaratib bo'lmadi. Botga «Foydalanuvchilarni taklif qilish» huquqini bering."
                 )
                 return
-    db.execute("INSERT OR IGNORE INTO kanal (nom, tur) VALUES (?, 'kanal')", nom)
-    db.execute("UPDATE kanal SET havola=?, sarlavha=?, tur='kanal' WHERE nom=?", havola, chat.title, nom)
+    # Agar shu chat_id eski username/nom bilan turgan bo'lsa, eski yozuvni yangilash/tozalash
+    old_row = db.query_one("SELECT nom FROM kanal WHERE chat_id=? AND nom!=?", chat.id, nom)
+    if old_row:
+        db.delete_kanal_zayavka(old_row["nom"], chat.id)
+    db.execute("INSERT OR IGNORE INTO kanal (nom, tur, chat_id) VALUES (?, 'kanal', ?)", nom, chat.id)
+    db.execute(
+        "UPDATE kanal SET havola=?, sarlavha=?, tur='kanal', chat_id=? WHERE nom=?",
+        havola, chat.title, chat.id, nom,
+    )
     clear_sub_cache()
     await state.clear()
     await m.answer(f"✅ Kanal qo'shildi: {chat.title}", reply_markup=admin_back_kb())
@@ -1168,10 +1224,9 @@ async def kpost(c: CallbackQuery):
 @dp.callback_query(F.data.startswith("kdel:"), is_admin)
 async def kdel(c: CallbackQuery):
     nom = c.data[5:]
-    db.execute_many_tx([
-        ("DELETE FROM kanal WHERE nom=?", (nom,)),
-        ("DELETE FROM korgan WHERE nom=?", (nom,)),
-    ])
+    krow = db.query_one("SELECT chat_id FROM kanal WHERE nom=?", nom)
+    cid = krow["chat_id"] if krow and "chat_id" in krow.keys() else None
+    db.delete_kanal_zayavka(nom, cid)
     clear_sub_cache()
     await c.answer("Olib tashlandi.")
     await render_klist(c)
@@ -1599,7 +1654,7 @@ async def inline_qidiruv(q: InlineQuery, bot: Bot):
     bn = await get_bot_username(bot)
     natija = []
     for r in topildi:
-        havola = f"https://t.me/{bn}?start={r['kod']}"
+        havola = f"https://t.me/{bn}?start={r['kod']}_r{q.from_user.id}"
         parts = [f"Kod: {r['kod']}"]
         if r["janr"]:
             parts.append(r["janr"])
@@ -1651,7 +1706,7 @@ async def main():
                 f"✅ Bot ishga tushdi. Kinolar: {n}"
                 + ("\n⚠️ Baza bo'sh. Zaxira faylingiz bo'lsa /tiklash ni bosing." if n == 0 else ""),
             )
-        await dp.start_polling(bot)
+        await dp.start_polling(bot, allowed_updates=dp.resolve_used_update_types())
     finally:
         zaxira_vazifa.cancel()
         with suppress(asyncio.CancelledError):

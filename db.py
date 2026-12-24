@@ -50,7 +50,8 @@ CREATE TABLE IF NOT EXISTS kanal (
     post INTEGER DEFAULT 0,
     havola TEXT,
     sarlavha TEXT,
-    tur TEXT
+    tur TEXT,
+    chat_id INTEGER
 );
 CREATE TABLE IF NOT EXISTS korgan (
     user_id INTEGER,
@@ -69,6 +70,13 @@ CREATE TABLE IF NOT EXISTS baza (
 CREATE TABLE IF NOT EXISTS banned (
     id INTEGER PRIMARY KEY
 );
+CREATE TABLE IF NOT EXISTS zayavka (
+    user_id INTEGER,
+    kanal TEXT,
+    chat_id INTEGER,
+    sana TEXT DEFAULT CURRENT_DATE,
+    PRIMARY KEY (user_id, kanal)
+);
 """
 
 # Eski bazalarga xavfsiz qo'shiladigan ustunlar (hech qanday ma'lumot o'chirilmaydi)
@@ -83,6 +91,8 @@ MIGRATIONS = (
     ("kanal", "havola", "TEXT"),
     ("kanal", "sarlavha", "TEXT"),
     ("kanal", "tur", "TEXT"),
+    ("kanal", "chat_id", "INTEGER"),
+    ("zayavka", "chat_id", "INTEGER"),
     ("users", "ref_by", "INTEGER"),
     ("users", "ism", "TEXT"),
     ("users", "username", "TEXT"),
@@ -287,3 +297,36 @@ def qidir(q: str, limit: int = 20):
             natija.append((b, r["korish"] or 0, r))
     natija.sort(key=lambda x: (-x[0], -x[1]))
     return [r for _, _, r in natija[:limit]]
+
+def add_zayavka(uid: int, kanal_key: str, chat_id: int | None = None) -> None:
+    execute(
+        """INSERT INTO zayavka (user_id, kanal, chat_id) VALUES (?, ?, ?)
+           ON CONFLICT(user_id, kanal) DO UPDATE SET chat_id=COALESCE(excluded.chat_id, zayavka.chat_id)""",
+        uid, kanal_key, chat_id,
+    )
+
+
+def has_zayavka(uid: int, kanal_key: str, chat_id: int | None = None) -> bool:
+    if chat_id is not None:
+        return bool(
+            query_one(
+                "SELECT 1 FROM zayavka WHERE user_id=? AND (kanal=? OR chat_id=?)",
+                uid, kanal_key, chat_id,
+            )
+        )
+    return bool(query_one("SELECT 1 FROM zayavka WHERE user_id=? AND kanal=?", uid, kanal_key))
+
+
+def delete_kanal_zayavka(kanal_key: str, chat_id: int | None = None) -> None:
+    if chat_id is not None:
+        execute_many_tx([
+            ("DELETE FROM kanal WHERE nom=? OR chat_id=?", (kanal_key, chat_id)),
+            ("DELETE FROM korgan WHERE nom=?", (kanal_key,)),
+            ("DELETE FROM zayavka WHERE kanal=? OR chat_id=?", (kanal_key, chat_id)),
+        ])
+    else:
+        execute_many_tx([
+            ("DELETE FROM kanal WHERE nom=?", (kanal_key,)),
+            ("DELETE FROM korgan WHERE nom=?", (kanal_key,)),
+            ("DELETE FROM zayavka WHERE kanal=?", (kanal_key,)),
+        ])
