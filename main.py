@@ -745,11 +745,13 @@ async def e_lon(bot: Bot, kod: str, nom: str, info: str, qisqa: str | None, janr
     try:
         bn = await get_bot_username(bot)
         j = f"🎭 Janr: {janr}\n" if janr else ""
-        info_txt = f"\n\n{info}" if info else ""
-        matn = (
-            f"🎬 {nom}{info_txt}\n\n{j}🔢 Kino kodi: {kod}\n\n"
-            f"🤖 Kinoni olish uchun tugmani bosing yoki kodni @{bn} ga yuboring."
-        )
+        parts = []
+        if info:
+            parts.append(info.strip())
+        meta = f"{j}🔢 Kino kodi: {kod}"
+        parts.append(meta)
+        parts.append(f"🤖 Kinoni olish uchun tugmani bosing yoki kodni @{bn} ga yuboring.")
+        matn = "\n\n".join(parts)
         await bot.send_video(
             kanal_id(k["nom"]),
             qisqa,
